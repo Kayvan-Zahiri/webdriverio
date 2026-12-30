@@ -357,6 +357,11 @@ export const MAX_TIMER_DELAY = 2 ** 31 - 1
  */
 export const WORKER_TERMINATION_TIMEOUT = 10000
 
+/**
+ * how long the logs of an exited worker are waited for with `groupLogsByTestSpec`
+ */
+export const WORKER_OUTPUT_TIMEOUT = 5000
+
 export const WORKER_GROUPLOGS_MESSAGES = {
     normalExit: (cid: string) => `\n***** List of steps of WorkerID=[${cid}] *****`,
     exitWithError: (cid: string) => `\n***** List of steps of WorkerID=[${cid}] that preceded the error above *****`

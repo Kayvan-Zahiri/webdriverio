@@ -6,11 +6,11 @@ import { validateConfig, DEFAULT_MAX_INSTANCES_PER_CAPABILITY_VALUE } from '@wdi
 import { ConfigParser } from '@wdio/config/node'
 import { initializePlugin, initializeLauncherService, sleep, enableFileLogging, specFilePath } from '@wdio/utils'
 import { setupDriver, setupBrowser } from '@wdio/utils/node'
-import type { Capabilities, Frameworks, Services } from '@wdio/types'
+import type { Capabilities, Frameworks, Services, Workers } from '@wdio/types'
 
 import CLInterface from './interface.js'
 import { runLauncherHook, runOnCompleteHook, runServiceHook, type HookError, shouldEnableTsx, enableTsx } from './utils.js'
-import { TESTRUNNER_DEFAULTS, TS_FILE_EXTENSIONS, WORKER_GROUPLOGS_MESSAGES, MAX_TIMER_DELAY, WORKER_TERMINATION_TIMEOUT } from './constants.js'
+import { TESTRUNNER_DEFAULTS, TS_FILE_EXTENSIONS, WORKER_GROUPLOGS_MESSAGES, MAX_TIMER_DELAY, WORKER_TERMINATION_TIMEOUT, WORKER_OUTPUT_TIMEOUT } from './constants.js'
 import type { RunCommandArguments } from './types.js'
 const log = logger('@wdio/cli:launcher')
 
@@ -880,20 +880,38 @@ class Launcher {
         })
         worker.on('message', this.interface.onMessage.bind(this.interface))
         worker.on('error', this.interface.onMessage.bind(this.interface))
-        worker.on('exit', (code) => {
+        worker.on('exit', (message: EndMessage) => {
             if (!this.configParser.getConfig().groupLogsByTestSpec) {
-                return
+                return this._endHandler(message)
             }
-            if (code.exitCode === 0) {
-                console.log(WORKER_GROUPLOGS_MESSAGES.normalExit(code.cid))
-            } else {
-                console.log(WORKER_GROUPLOGS_MESSAGES.exitWithError(code.cid))
-            }
-            worker.logsAggregator.forEach((logLine) => {
-                console.log(logLine.replace(new RegExp('\\n$'), ''))
-            })
+            // end the worker only once its logs are printed, so they come before the summary and `onComplete`
+            return this.#printWorkerLogs(worker, message).then(() => this._endHandler(message))
         })
-        worker.on('exit', this._endHandler.bind(this))
+    }
+
+    /**
+     * Print the logs collected with `groupLogsByTestSpec`. A worker process can exit with
+     * output still in its pipes, so wait for the runner to have read it. A process started
+     * by the worker can keep the pipes open, so don't wait for longer than
+     * `WORKER_OUTPUT_TIMEOUT`.
+     */
+    async #printWorkerLogs(worker: Workers.Worker, { cid, exitCode }: EndMessage) {
+        if (worker.outputClosed) {
+            let timeout: ReturnType<typeof setTimeout> | undefined
+            await Promise.race([
+                worker.outputClosed,
+                new Promise<void>((resolve) => { timeout = setTimeout(resolve, WORKER_OUTPUT_TIMEOUT) })
+            ])
+            clearTimeout(timeout)
+            // the last lines pass the transform streams of the worker before the next turn of the event loop
+            await new Promise((resolve) => setImmediate(resolve))
+        }
+
+        const header = exitCode === 0 ? WORKER_GROUPLOGS_MESSAGES.normalExit : WORKER_GROUPLOGS_MESSAGES.exitWithError
+        console.log(header(cid))
+        worker.logsAggregator.forEach((logLine) => {
+            console.log(logLine.replace(new RegExp('\\n$'), ''))
+        })
     }
 
     private _workerHookError(error: HookError) {

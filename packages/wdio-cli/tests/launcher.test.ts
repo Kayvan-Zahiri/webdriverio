@@ -1,4 +1,5 @@
 import path from 'node:path'
+import { EventEmitter } from 'node:events'
 import { pathToFileURL } from 'node:url'
 import { vi, describe, it, expect, afterEach, beforeEach } from 'vitest'
 import logger from '@wdio/logger'
@@ -1179,6 +1180,50 @@ describe('launcher', () => {
                 { hostname: '127.0.0.4' },
                 []
             )
+        })
+    })
+
+    describe('groupLogsByTestSpec', () => {
+        let worker: EventEmitter & { logsAggregator: string[], outputClosed?: Promise<void> }
+
+        beforeEach(async () => {
+            worker = Object.assign(new EventEmitter(), { logsAggregator: ['[0-0] first\n'] })
+            launcher.runner = { run: vi.fn().mockResolvedValue(worker) } as any
+            launcher.configParser.getConfig = () => ({ groupLogsByTestSpec: true, onWorkerStart: vi.fn() }) as any
+            launcher['_launcher'] = []
+            launcher['_endHandler'] = vi.fn()
+            await launcher['_startInstance'](['/foo.test.js'], { browserName: 'chrome' }, 0, '0-0', 0)
+        })
+
+        afterEach(() => {
+            vi.useRealTimers()
+        })
+
+        const printed = () => vi.mocked(console.log).mock.calls.map(([line]) => line)
+
+        it('should wait for the worker output before printing the logs and ending the worker', async () => {
+            let closeOutput = () => {}
+            worker.outputClosed = new Promise<void>((resolve) => { closeOutput = resolve })
+            worker.emit('exit', { cid: '0-0', exitCode: 0 })
+            await new Promise((resolve) => setImmediate(resolve))
+            expect(printed()).toEqual([])
+            expect(launcher['_endHandler']).not.toHaveBeenCalled()
+
+            worker.logsAggregator.push('[0-0] last\n')
+            closeOutput()
+            await vi.waitFor(() => expect(launcher['_endHandler']).toHaveBeenCalled())
+            expect(printed()).toEqual([expect.stringContaining('WorkerID=[0-0]'), '[0-0] first', '[0-0] last'])
+        })
+
+        it('should print the logs if the worker output is not closed in time', async () => {
+            vi.useFakeTimers()
+            worker.outputClosed = new Promise<void>(() => {})
+            worker.emit('exit', { cid: '0-0', exitCode: 1 })
+            await vi.advanceTimersByTimeAsync(5000)
+            await vi.advanceTimersToNextTimerAsync()
+
+            expect(printed()).toEqual([expect.stringContaining('preceded the error'), '[0-0] first'])
+            expect(launcher['_endHandler']).toHaveBeenCalledWith({ cid: '0-0', exitCode: 1 })
         })
     })
 

@@ -103,6 +103,10 @@ export interface Worker
      */
     instances?: Record<string, { sessionId: string }>
     logsAggregator: string[]
+    /**
+     * set from the exit of the worker process until its output is read to its end
+     */
+    outputClosed?: Promise<void>
 }
 
 export type WorkerPool = Record<string, Worker>
